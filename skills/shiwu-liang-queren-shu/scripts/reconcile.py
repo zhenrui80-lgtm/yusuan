@@ -2,7 +2,8 @@
 """Decimal material aggregation and independent two-form readback checks.
 
 Standard library only. See ../references/data-model.md for the exact contract.
-This does not extract files, infer evidence, convert units, or authorize policies.
+Use --word/--excel/--layout for independent file extraction, or --readback for
+an existing extraction. No evidence inference, unit conversion, or authorization.
 """
 from __future__ import annotations
 
@@ -133,8 +134,12 @@ def reconcile(model):
         if qty is None:
             pending(work, label)
         refs(work.get("source_refs"), label + ".source_refs")
-        expected_works.append({"id": identity, "name": name, "unit": unit,
-                               "qty": None if qty is None else decimal_text(qty)})
+        entry = {"id": identity, "name": work.get("display_name", name), "unit": unit,
+                 "qty": None if qty is None else decimal_text(qty)}
+        string(entry["name"], label + ".display_name")
+        if "display_text" in work:
+            entry["text"] = string(work["display_text"], label + ".display_text")
+        expected_works.append(entry)
 
     owner_lines = indexed(model.get("owner_lines"), "owner_lines")
     for identity, line in owner_lines.items():
@@ -265,9 +270,9 @@ def reconcile(model):
             "unused_owner_line_ids": sorted(set(owner_lines) - set(used_owner_lines)),
             "limits": ["Evidence references and ownership are not independently authenticated.",
                        "Base-quantity formulas, assumptions, full work scope and material matching are supplied upstream, not verified here.",
-                       "No file extraction, implicit unit conversion, or actual-flow reconciliation.",
+                       "No implicit unit conversion or actual-flow reconciliation.",
                        "A valid model alone does not verify final Word/Excel files.",
-                       "artifact_verified covers only normalized quantity/specification/unit/date/ID fields and source-file hashes, not full wording, signatures, approvals or rendered pages."]}
+                       "artifact_verified covers mapped fields, optional expected work text and source hashes; direct-file mode adds the reported blank-field/formula checks. It does not certify source truth, signatures, approvals or rendered pages."]}
 
 
 def same_number(value, expected, label):
@@ -280,11 +285,24 @@ def blank(value):
     return value is None or (isinstance(value, str) and value.strip() == "")
 
 
+def normalized_text(value, mode):
+    if value is None:
+        return None
+    require(isinstance(value, str), "text field must be a string or null")
+    if mode == "compact":
+        return re.sub(r"\s+", "", value)
+    if mode == "collapse_whitespace":
+        return " ".join(value.split())
+    if mode == "strip":
+        return value.strip()
+    return value
+
+
 def verify_readback(report, readback, base_dir=None):
     """Check independently extracted rows and the identified source-file hashes.
 
-    The extraction declaration cannot prove independence; the caller must truly
-    read the final files. No extractor is bundled or simulated by this script.
+    Manual JSON still requires independent extraction. --word/--excel invokes
+    the bundled reader without giving it the expected model or quantities.
     """
     base_dir = Path.cwd() if base_dir is None else Path(base_dir)
     obj(readback, "readback")
@@ -292,6 +310,13 @@ def verify_readback(report, readback, base_dir=None):
     extraction = obj(readback.get("extraction"), "readback.extraction")
     require(extraction.get("independent") is True, "readback must declare independent extraction")
     string(extraction.get("method"), "readback.extraction.method")
+    normalization = extraction.get("text_normalization", "exact")
+    require(normalization in ("exact", "strip", "compact", "collapse_whitespace"), "unsupported readback text normalization")
+    def equal_text(actual, expected):
+        return normalized_text(actual, normalization) == normalized_text(expected, normalization)
+    def observed_key(row):
+        return (normalized_text(row["name"], normalization), normalized_text(row["spec"] or None, normalization),
+                normalized_text(row["unit"], normalization), row["scope_key"])
     sources = obj(extraction.get("sources"), "readback.extraction.sources")
     for role in ("confirmation", "ledger"):
         source = obj(sources.get(role), "readback source " + role)
@@ -311,7 +336,9 @@ def verify_readback(report, readback, base_dir=None):
     for identity, expected in expected_works.items():
         row = read_works[identity]
         for field in ("name", "unit"):
-            require(row.get(field) == expected[field], f"readback work {identity}: {field} mismatch")
+            require(equal_text(row.get(field), expected[field]), f"readback work {identity}: {field} mismatch")
+        if "text" in expected:
+            require(equal_text(row.get("text"), expected["text"]), f"readback work {identity}: full work text mismatch")
         require("qty" in row, f"readback work {identity}: missing qty field")
         same_number(row.get("qty"), expected["qty"], f"readback work {identity}")
     read_materials = indexed(confirmation.get("materials"), "readback materials")
@@ -319,9 +346,11 @@ def verify_readback(report, readback, base_dir=None):
     require(set(read_materials) == set(expected_materials), "readback materials: missing or extra ids (machines included; auxiliaries excluded)")
     for identity, expected in expected_materials.items():
         row = read_materials[identity]
-        for field in ("name", "unit", "scope_key", "kind"):
+        for field in ("name", "unit"):
+            require(equal_text(row.get(field), expected[field]), f"readback material {identity}: {field} mismatch")
+        for field in ("scope_key", "kind"):
             require(row.get(field) == expected[field], f"readback material {identity}: {field} mismatch")
-        require("spec" in row and (row["spec"] or None) == expected["spec"], f"readback material {identity}: spec mismatch")
+        require("spec" in row and equal_text(row["spec"] or None, expected["spec"]), f"readback material {identity}: spec mismatch")
         ids = arr(row.get("work_ids"), "readback work_ids")
         require(all(isinstance(x, str) for x in ids), "readback work_ids must be strings")
         require(Counter(ids) == Counter(expected["work_ids"]), f"readback material {identity}: work_ids mismatch")
@@ -337,10 +366,11 @@ def verify_readback(report, readback, base_dir=None):
             string(row.get(field), "readback ledger " + field)
         require("spec" in row, "readback ledger must include spec (null when unknown)")
         require(row["spec"] is None or isinstance(row["spec"], str), "readback ledger spec must be a string or null")
-        key = ledger_key(row)
+        key = observed_key(row)
         require(key not in actual_ledger, "readback ledger: duplicate aggregate key")
         actual_ledger[key] = row
-    expected_ledger = {ledger_key(x): x for x in report["ledger"]}
+    expected_ledger = {observed_key(x): x for x in report["ledger"]}
+    require(len(expected_ledger) == len(report["ledger"]), "normalization collapses separate material groups; review the model")
     require(set(actual_ledger) == set(expected_ledger), "readback ledger: missing/extra aggregate or name/spec/unit/scope mismatch")
     for key, expected in expected_ledger.items():
         row = actual_ledger[key]
@@ -355,7 +385,9 @@ def verify_readback(report, readback, base_dir=None):
     report["readback_verified"] = {"confirmation_works": len(read_works),
                                    "confirmation_materials": len(read_materials),
                                    "ledger_rows": len(actual_ledger), "sources": sources,
-                                   "independence_is_caller_assertion": True}
+                                   "independence_is_caller_assertion": True,
+                                   "reader": extraction.get("reader"), "coverage": readback.get("coverage"),
+                                   "text_normalization": normalization}
     return report
 
 
@@ -387,12 +419,22 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     parser.add_argument("--readback", type=Path, help="independent final-file extraction JSON")
+    parser.add_argument("--word", type=Path, help="actual final .docx (requires --excel and --layout)")
+    parser.add_argument("--excel", type=Path, help="actual final .xlsx")
+    parser.add_argument("--layout", type=Path, help="reviewed field locations; no expected values")
+    parser.add_argument("--readback-output", type=Path, help="save independent fields and source locations")
     parser.add_argument("--out", "--output", dest="out", type=Path, help="report path; default stdout")
     args = parser.parse_args(argv)
     unsafe_output = False
+    readback_saved = False
     try:
-        inputs = [args.model] + ([args.readback] if args.readback else [])
+        direct = any((args.word, args.excel, args.layout))
+        inputs = [args.model] + [x for x in (args.readback, args.word, args.excel, args.layout) if x]
         protect_inputs(args.out, inputs)
+        protect_inputs(args.readback_output, inputs + ([args.out] if args.out else []))
+        require(not direct or all((args.word, args.excel, args.layout)), "direct readback needs --word, --excel, and --layout")
+        require(not direct or args.readback is None, "choose direct Office extraction or --readback, not both")
+        require(args.readback_output is None or direct, "--readback-output requires direct Office extraction")
         readback = load_json(args.readback) if args.readback else None
         if isinstance(readback, dict):
             extraction = readback.get("extraction")
@@ -405,14 +447,28 @@ def main(argv=None):
             protect_inputs(args.out, inputs)
         report = reconcile(load_json(args.model))
         report["model_sha256"] = hashlib.sha256(args.model.read_bytes()).hexdigest()
-        if args.readback:
+        if direct:
+            from readback import extract_files
+            readback = extract_files(args.word, args.excel, args.layout)
+            if args.readback_output:
+                args.readback_output.parent.mkdir(parents=True, exist_ok=True)
+                args.readback_output.write_text(json.dumps(readback, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                readback_saved = True
+            verify_readback(report, readback)
+            report["readback_verified"]["independence_is_caller_assertion"] = False
+            report["readback_verified"]["direct_file_extraction"] = True
+        elif args.readback:
             verify_readback(report, readback, args.readback.parent)
         exit_code = 0
-    except (ValidationError, OSError, json.JSONDecodeError, InvalidOperation) as error:
+    except (ValidationError, ValueError, OSError, KeyError, TypeError, InvalidOperation) as error:
         report = {"model_valid": False, "artifact_verified": False, "error": str(error)}
         unsafe_output = isinstance(error, OutputConflict)
         exit_code = 2
     output = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    if exit_code and args.readback_output and not unsafe_output and not readback_saved:
+        args.readback_output.parent.mkdir(parents=True, exist_ok=True)
+        args.readback_output.write_text(json.dumps({"extraction_valid": False,
+            "artifact_verified": False, "error": report["error"]}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.out and not unsafe_output:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(output, encoding="utf-8")
@@ -422,4 +478,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("reconcile", sys.modules[__name__])
     sys.exit(main())

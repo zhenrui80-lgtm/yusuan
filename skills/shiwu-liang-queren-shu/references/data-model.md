@@ -4,13 +4,15 @@
 
 ```text
 python scripts/reconcile.py model.json --output report.json
+python scripts/readback.py inspect --word final.docx --excel final.xlsx --output inventory.json
+python scripts/reconcile.py model.json --word final.docx --excel final.xlsx --layout layout.json --readback-output final-readback.json --output report.json
 python scripts/reconcile.py model.json --readback final-readback.json --output report.json
-python scripts/test_reconcile.py
+python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-`--out` 与 `--output` 等价。成功退出码为 0；输入、数量或读回不合格退出码为 2，并写入错误报告，覆盖旧的成功报告。未知量本身可以合法存在：必须同时检查 `complete`，不能只看退出码。无 `--readback` 时 `artifact_verified` 永远为 false。
+`--out` 与 `--output` 等价。成功退出码为 0；输入、数量或读回不合格退出码为 2，并写入错误报告，覆盖旧的成功报告。未知量本身可以合法存在：必须同时检查 `complete`，不能只看退出码。既无直接文件参数也无 `--readback` 时 `artifact_verified` 永远为 false。
 
-报告路径不得与model、readback或readback声明的原Word/Excel源文件相同；解析绝对路径及同文件别名均会拒绝，错误仅输出到stderr，不覆盖原件。
+报告及提取输出不得与 model、layout、readback、原 Word/Excel 文件或彼此相同；解析绝对路径及同文件别名均会拒绝，错误仅输出到 stderr，不覆盖原件。直接提取失败会使旧提取输出失效；已成功提取但与模型不同则保留本次实际提取值供排查。
 
 ## 数量与精度
 
@@ -52,7 +54,7 @@ python scripts/test_reconcile.py
 
 必填 `id`、`name`、`qty`、`unit`、`source_refs`。ID在本数组内唯一；name为原清单名称；qty允许null，但必须补 `pending_reason`。`source_refs` 是非空字符串数组，内容应为稳定、可查的原文件页/表/行定位。
 
-左栏优化措辞可以与原名称不同。独立回读时，应保留原BOQ名称的标准化 `name` 字段，通过可追溯定位把实际整段左栏归回该条目；不要从模型直接拷贝并假称读取了全文。工具比较ID、原名字段、数量、单位；完整工序、部位、尺寸与范围的覆盖仍需人工逐项检查。
+左栏优化措辞可以与原名称不同。模型 `name` 始终保留原 BOQ 名称；可选 `display_name` 写经过审核的左栏标题，`display_text` 写计划填入的完整左栏文本。回读器从实际单元格提取标题和全文，工具分别比较标题、数量、单位及已提供的全文；不提供 display_name 时以 name 比较，不提供 display_text 时不声称已核全文。定位配置只建立 ID 关联，不能把模型原名复制成观测字段。原清单与优化文本的施工范围是否等价仍须逐项审查。
 
 ## materials 条目
 
@@ -89,9 +91,11 @@ owner_actual材料必须与采用行同单位；单条贡献qty须等于采用�
 
 原工作量单位与材料单位可以不同，例如安装按套、实体件按个；脚本不把它们互换，也不据此推导材料配置。若甲方凭据确需单位换算，调用方应先形成有原量、原单位、换算式、适用范围及定位的换算证据，再以同一规范单位提供采用行和材料量。工具只核其内部一致性，不证明换算合理。
 
-## 独立读回 --readback
+## 直接文件回读与兼容 --readback
 
-工具不包含DOCX/XLSX解析器，也不生成读回数据。应先独立读取最终Word的左量/右料和最终Excel的台账，再生成以下结构。**不能复制model或本脚本输出伪装成readback。** 同一行跨页延续、合并单元格及一料关联多项，须先按实际模板中的定位完成无重复的标准化。
+优先使用附带 `readback.py` 或 `reconcile.py` 的直接文件参数读取实际 DOCX/XLSX。位置配置、格式边界和公式检查见 [Word/Excel 回读](readback.md)。提取函数不接收期望模型，只使用文件和定位配置；直接模式成功时记录 `direct_file_extraction: true`、`independence_is_caller_assertion: false`。合并格、续行及一料关联多项必须按真实模板定位，不重复计量。
+
+外部提取器仍可通过 `--readback` 传入以下结构。**不能复制 model 或本脚本输出伪装成 readback。** 本兼容模式仅核对 JSON 与文件 hash，不自行重新解析文件；`independent: true` 仍是调用方声明。
 
 ```json
 {
@@ -105,7 +109,7 @@ owner_actual材料必须与采用行同单位；单条贡献qty须等于采用�
     }
   },
   "confirmation": {
-    "works": [{"id": "W1", "name": "原清单名称", "qty": "8", "unit": "套"}],
+    "works": [{"id": "W1", "name": "实际左栏标题", "qty": "8", "unit": "套"}],
     "materials": [{"id": "M1", "work_ids": ["W1"], "name": "标准成品", "spec": "规格A", "unit": "个", "kind": "main", "scope_key": "zone-a", "qty": "8"}],
     "date_fields": {"原签认日期栏定位": ""}
   },
@@ -115,14 +119,14 @@ owner_actual材料必须与采用行同单位；单条贡献qty须等于采用�
 }
 ```
 
-示意hash和说明文字须由实际提取替换；上方只说明结构，不是可冒充独立提取的测试样本。相对路径按readback文件所在目录解析。脚本校验文件存在与SHA256，不重新解析文件内容。`independent: true`是调用方声明，hash不能证明提取独立或证据关联正确。
+示意 hash 和说明文字须由实际提取替换；上方只说明结构。外部回读中的相对路径按 readback 文件所在目录解析。直接模式自动记录绝对路径、SHA256、原文/捕获结果、表行格位置及覆盖数；仅建立 hash 不能证明证据关联正确。可选 `extraction.text_normalization` 为 exact（兼容模式默认）、strip、compact 或 collapse_whitespace；只处理空白，不转换单位或同义规格，原文始终保留。模型侧若两个不同材料组经空白归一化合并为同一键则拒绝通过。
 
 读回qty使用**实际展示**的值；未知为null，不能省略字段。未知spec允许null或空串。台账可额外读回已明确标为已知小计的`known_subtotal`；提供时也会核验，未显示小计则无需制造该字段。日期空支持null、空串或纯空白；台账两日期字段必填，确认书date_fields应枚举实际需要检查的日期位置。没有日期位置可用空对象，但提取覆盖范围必须另行审查。
 
-核验检测：左工程量漏重/改变；右材料及机械漏重、归属、名称规格单位和数量差；台账合并键漏重、两数量差和非空日期；源文件变更hash。`artifact_verified=true`仅表示这些**标准化字段和文件hash**通过，不等于原文全部工序/范围、计算公式、签字签章、审批、表格格式或打印页面通过。完整证据审查和原生逐页渲染仍需单独完成。
+核验检测：左工程量漏重/改变；右材料及机械漏重、归属、名称规格单位和数量差；台账合并键漏重、两数量差和非空日期；源文件变更 hash。直接模式另核已配置的左栏全文、空签认栏、受支持算术公式缓存及可选余额。`artifact_verified=true` 仅表示报告所列覆盖范围通过，不等于未映射字段、全部公式、来源真实性、签字签章、审批、表格格式或打印页面通过。完整证据审查和原生逐页渲染仍需单独完成。
 
 ## 输出与限制
 
 输出包含 `model_valid`、`artifact_verified`、`complete`、`confirmation`、`ledger`、`excluded_auxiliary`、`owner_line_allocations`、`unused_owner_line_ids`及限制说明。合法未知量可以同时满足model_valid=true和complete=false；独立读回正确保留未知时也可artifact_verified=true。这不代表结算数量已齐全。
 
-本工具不做实际收发流水、退料/调拨负数、费用、单价、结算价、库龄、库存余额、单位自动换算、主材自动识别、公式真实性或证书批次适用性审查。新增业务模式应显式实现及测试，不能依赖忽略字段让不支持的情形假通过。
+本工具不做实际收发流水、退料/调拨负数、费用、单价、结算价、库龄、单位自动换算、主材自动识别或证书批次适用性审查。直接模式可核对已配置的期初＋入库－出库余额，但不代替库存业务核算。`complete=true` 只表示模型必填字段非空；文字“待核”不代表规格已确定，业务待核清单仍需审查。新增模式应显式实现及测试，不能依赖忽略字段让不支持的情形假通过。

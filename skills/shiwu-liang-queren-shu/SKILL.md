@@ -15,6 +15,15 @@ description: 编制或修订施工结算实物量确认书，并将右栏主材�
 
 “厚度范围取上限”“入库与出库均填测算量”“日期留空”是可保存的项目决策，不能未经说明成为所有项目的默认事实。
 
+## 读取复用与独立取证
+
+完成权威版本和项目口径确认后，按来源文件/页段分配独立取证：清单逐项提取、甲方清单/合格证核读、既有成果差异审查可并行。简单修订直接执行；只有独立材料足够多、收益超过交接成本且环境支持时才使用子代理，不指定模型或固定数量；不可用时按同一范围串行完成。
+
+- 先由主代理完整阅读两份真实模板并确定字段含义。每个取证任务返回结构化记录：来源版本、文件及页/单元格定位、原文、支持字段、原数量/单位、候选工程/材料 ID、冲突或未知项、已覆盖和未覆盖范围。子任务不自行确认材料归属、采用量或项目决策。
+- 在工作底稿复用已核实的提取结果及规则引用；仅当来源版本、适用范围和字段一致且所需检查已完成时免于重复读取。新证据、识别不清、冲突或覆盖缺口必须回看原件。首次全读模板、逐条清单及扫描件逐页复核仍照下文执行。
+- 主代理统一稳定 ID、来源行去重和归属仲裁，再计算采用量、舍入、分组及填表；依赖前一步结论的步骤不得提前并行。未决来源仍待核，不以子任务结论代替证据。
+- 最终 Word/Excel 及共享模型由一名写入者保存。保存完成后，可对同一版本独立做来源核对、回读数量及逐页视觉审查；审查只返回定位和问题，不直接改共享文件。统一修订后重新执行受影响检查，最后完成两表一致性验收。
+
 ## 工作流程
 
 ### 1. 读模板和事实来源
@@ -64,14 +73,17 @@ description: 编制或修订施工结算实物量确认书，并将右栏主材�
 4. 台账公式计算正确；空日期/签名按约定保留，数字不是带单位的字符串，无公式错误，原始文件未被覆盖。
 5. 渲染并逐页检查 Word 和台账打印页面，检查截字、溢出、断裂、重复表头、签字栏、尾部空白页。未完成的检查如实标注，不能声称通过。
 
+使用附带的真实文件读取器，先 `inspect` 获取 Word 物理单元格及 Excel 实际地址，再建立不含期望值的 `layout.json`。映射位置和 ID 可以取自底稿；名称、规格、数量、日期必须由读取器从保存后的文件取出。左栏措辞经过优化时，模型保留原清单 `name`，另用 `display_name`、`display_text` 对照实际标题和全文。配置与边界见 [Word/Excel 回读](references/readback.md)。
+
 运行工具的命令示例（路径换成当前环境实际路径）：
 
 ```text
 python -X utf8 scripts/reconcile.py model.json --output reconciliation.json
-python -X utf8 scripts/reconcile.py model.json --readback readback.json --output reconciliation-final.json
-python -X utf8 scripts/test_reconcile.py
+python -X utf8 scripts/readback.py inspect --word final.docx --excel final.xlsx --output inventory.json
+python -X utf8 scripts/reconcile.py model.json --word final.docx --excel final.xlsx --layout layout.json --readback-output readback.json --output reconciliation-final.json
+python -X utf8 -m unittest discover -s scripts -p "test_*.py"
 ```
 
-`readback.json` 必须来自保存后的 Word/Excel 独立读取，不能从模型复制制造一致。工具只能检查其字段范围内的算术和一致性；来源是否支持归属、图片识别、模板版式仍需人工式逐条复核。
+直接模式独立解析 DOCX/XLSX，记录源文件 SHA256、原文、提取位置与覆盖数；检查指定空栏及受支持的本表算术公式缓存。`.doc`/`.xls` 先另存现代格式副本；未知模板需审阅映射，不能强套列号。也兼容 `--readback readback.json`，但外部 JSON 的独立性仍由调用方负责。只跑模型不算回读验收；字段通过也不替代来源、待核规格、图片识别及逐页版式审查。
 
 交付确认书与用户要求的台账，简述采用的口径和仍待确认的事实。工作底稿保留来源索引、计算式、变化清单和核验记录，便于下次接续；不要把未核实的测算材料量写成已经签认的实际施工或实际领用量。
